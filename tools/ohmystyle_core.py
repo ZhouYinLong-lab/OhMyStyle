@@ -6,17 +6,17 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 import uuid
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from resource_registry import discover_packages, load_yaml
 from composite_runtime import compile_composite
+from provider_runtime import call_http_json_provider
 from remote_repository import ensure_repository
-from style_runtime import compile_job, resolve_package
+from style_runtime import compile_job
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -306,7 +306,20 @@ def _run_command_provider(command: list[str], job: dict[str, Any], provider: dic
     output_dir.mkdir(parents=True, exist_ok=True)
     job_path = output_dir / f"{job['session_id']}.json"
     job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    completed = subprocess.run(command + [str(job_path)], capture_output=True, text=True, check=False)
+    timeout = float(provider.get("timeout", 600))
+    if timeout <= 0:
+        raise ValueError("command provider timeout must be positive")
+    started = time.monotonic()
+    try:
+        completed = subprocess.run(
+            command + [str(job_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Provider command timed out after {timeout:g} seconds") from exc
     if completed.returncode:
         raise RuntimeError(f"Provider command failed ({completed.returncode}): {completed.stderr.strip()}")
     return {
@@ -315,29 +328,12 @@ def _run_command_provider(command: list[str], job: dict[str, Any], provider: dic
         "job_path": str(job_path),
         "stdout": completed.stdout,
         "stderr": completed.stderr,
+        "provider_meta": {"duration_ms": round((time.monotonic() - started) * 1000, 1)},
     }
 
 
 def _run_http_json_provider(job: dict[str, Any], provider: dict[str, Any]) -> dict[str, Any]:
-    url = provider.get("url")
-    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-        raise ValueError("http_json provider requires an http(s) url")
-    headers = provider.get("headers", {})
-    if not isinstance(headers, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in headers.items()):
-        raise ValueError("http_json provider headers must be a string map")
-    payload = json.dumps(job, ensure_ascii=False).encode("utf-8")
-    request = Request(url, data=payload, headers={"Content-Type": "application/json", **headers}, method="POST")
-    timeout = float(provider.get("timeout", 120))
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-            try:
-                body: Any = json.loads(raw)
-            except json.JSONDecodeError:
-                body = {"raw": raw}
-            return {"status": "completed", "provider": {"type": "http_json", "url": url}, "response": body}
-    except (HTTPError, URLError, TimeoutError) as exc:
-        raise RuntimeError(f"HTTP provider failed: {exc}") from exc
+    return call_http_json_provider(job, provider)
 
 
 def session_view(session: dict[str, Any]) -> dict[str, Any]:

@@ -8,7 +8,7 @@ OhMyStyle Skill 是一个多轮确认式的风格编排接口。它不把用户�
 | --- | --- | --- | --- |
 | Agent 文件接口 | 阅读根目录 `SKILL.md`，读写 JSON 会话 | 用户指定的 JSON 文件 | ChatGPT、Claude Code、其他 Agent |
 | 本地 CLI | `python tools/ohmystyle.py ...` | 本地会话 JSON | 脚本、批处理、本地模型 |
-| HTTP / MCP | `python tools/ohmystyle_http.py` / `python tools/ohmystyle_mcp.py` | HTTP 进程内存 / MCP 客户端会话 | Agent 工具调用和本地应用 |
+| HTTP / MCP | `python tools/ohmystyle_http.py` / `python tools/ohmystyle_mcp.py` | 默认内存；可选 SQLite | Agent 工具调用和本地应用 |
 
 三种入口都使用 `tools/ohmystyle_core.py`，所以确认顺序和安全门一致。
 
@@ -65,10 +65,14 @@ python tools/ohmystyle.py generate --session session.json
 
 ## HTTP 接口
 
-HTTP 服务默认只监听 `127.0.0.1`，不要直接暴露到公网；生产部署需要自行增加认证、限流、持久化和 HTTPS。真正的 Provider 应通过服务启动参数配置，HTTP 请求不能提交任意命令。
+HTTP 服务默认只监听 `127.0.0.1`。可以用 SQLite、Bearer Token 和每 IP 每分钟限流增强本地或内网部署；公网部署仍需要在反向代理层增加 HTTPS 和更完整的认证策略。真正的 Provider 应通过服务启动参数配置，HTTP 请求不能提交任意命令。
 
 ```powershell
-python tools/ohmystyle_http.py --host 127.0.0.1 --port 8765 --provider-config skill/provider.example.json
+python tools/ohmystyle_http.py --host 127.0.0.1 --port 8765 `
+  --provider-config skill/provider.example.json `
+  --session-db runs/sessions.db `
+  --auth-token "$env:OHMYSTYLE_AUTH_TOKEN" `
+  --rate-limit 60
 ```
 
 核心路由：

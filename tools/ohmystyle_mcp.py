@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from ohmystyle_core import advance, compile_session, generate_session, match_styles, new_session, session_view
+from session_store import MemorySessionStore, SQLiteSessionStore, SessionStore
 
 
 SESSIONS: dict[str, dict[str, Any]] = {}
+SESSION_STORE: SessionStore = MemorySessionStore()
 SERVER_REPOSITORY: dict[str, Any] | None = None
 SERVER_PROVIDER: dict[str, Any] | None = None
 
@@ -43,21 +45,31 @@ def call_tool(name: str, arguments: dict[str, Any]) -> object:
         if arguments.get("repository") is not None:
             raise ValueError("MCP clients cannot submit repositories; configure one on the server")
         session = new_session(arguments.get("brief", ""), arguments.get("session_id"), SERVER_REPOSITORY)
+        session = SESSION_STORE.put(session)
         SESSIONS[session["session_id"]] = session
         return session_view(session)
     session_id = arguments.get("session_id")
-    if not isinstance(session_id, str) or session_id not in SESSIONS:
+    if not isinstance(session_id, str):
         raise ValueError("unknown session_id")
-    session = SESSIONS[session_id]
+    try:
+        session = SESSION_STORE.get(session_id)
+    except KeyError as exc:
+        raise ValueError("unknown session_id") from exc
     if name == "ohmystyle_turn":
-        return session_view(advance(session, arguments.get("update", {})))
+        session = SESSION_STORE.put(advance(session, arguments.get("update", {})))
+        SESSIONS[session_id] = session
+        return session_view(session)
     if name == "ohmystyle_match_styles":
         candidates = match_styles(session.get("brief", ""), {**session.get("content", {}), **session.get("details", {})}, int(arguments.get("limit", 5)), session.get("repository"))
         session["style_candidates"] = candidates
         session["phase"] = "style_confirmation"
+        session = SESSION_STORE.put(session)
+        SESSIONS[session_id] = session
         return session_view(session)
     if name == "ohmystyle_compile":
-        return compile_session(session, arguments.get("model", "provider-neutral"))
+        job = compile_session(session, arguments.get("model", "provider-neutral"))
+        SESSION_STORE.put(session)
+        return job
     if name == "ohmystyle_generate":
         if arguments.get("provider") is not None:
             raise ValueError("MCP clients cannot submit providers; configure one on the server")
@@ -87,19 +99,25 @@ def serve() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider-config", type=Path)
     parser.add_argument("--repository-config", type=Path)
+    parser.add_argument("--session-db", type=Path, help="SQLite file for durable sessions")
     args = parser.parse_args()
-    global SERVER_PROVIDER, SERVER_REPOSITORY
+    global SESSION_STORE, SERVER_PROVIDER, SERVER_REPOSITORY
+    SESSION_STORE = SQLiteSessionStore(args.session_db) if args.session_db else MemorySessionStore()
     SERVER_PROVIDER = json.loads(args.provider_config.read_text(encoding="utf-8")) if args.provider_config else None
     SERVER_REPOSITORY = json.loads(args.repository_config.read_text(encoding="utf-8")) if args.repository_config else None
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        try:
-            response = handle(json.loads(line))
-            if response is not None:
-                print(json.dumps(response, ensure_ascii=False), flush=True)
-        except Exception as exc:
-            print(json.dumps(error(str(exc), None), ensure_ascii=False), flush=True)
+    try:
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            try:
+                response = handle(json.loads(line))
+                if response is not None:
+                    print(json.dumps(response, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                print(json.dumps(error(str(exc), None), ensure_ascii=False), flush=True)
+    finally:
+        if isinstance(SESSION_STORE, SQLiteSessionStore):
+            SESSION_STORE.close()
 
 
 if __name__ == "__main__":

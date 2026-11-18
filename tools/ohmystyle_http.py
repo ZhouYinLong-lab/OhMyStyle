@@ -4,36 +4,39 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
+import time
+import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import RLock
 from urllib.parse import urlparse
 
 from ohmystyle_core import advance, compile_session, generate_session, match_styles, new_session, session_view
+from session_store import MemorySessionStore, SQLiteSessionStore, SessionStore
 
 
-class SessionStore:
+class RateLimiter:
     def __init__(self) -> None:
-        self._sessions: dict[str, dict] = {}
-        self._lock = RLock()
+        self._windows: dict[str, tuple[int, float]] = {}
 
-    def put(self, session: dict) -> dict:
-        with self._lock:
-            self._sessions[session["session_id"]] = session
-        return session
-
-    def get(self, session_id: str) -> dict:
-        with self._lock:
-            if session_id not in self._sessions:
-                raise KeyError(session_id)
-            return self._sessions[session_id]
+    def allow(self, key: str, limit: int, window_seconds: float = 60.0) -> bool:
+        now = time.monotonic()
+        count, started = self._windows.get(key, (0, now))
+        if now - started >= window_seconds:
+            count, started = 0, now
+        count += 1
+        self._windows[key] = (count, started)
+        return count <= limit
 
 
-STORE = SessionStore()
+STORE: SessionStore = MemorySessionStore()
 SERVER_PROVIDER: dict | None = None
 SERVER_REPOSITORY: dict | None = None
+SERVER_AUTH_TOKEN: str | None = None
+SERVER_RATE_LIMIT: int | None = None
+RATE_LIMITER = RateLimiter()
 
 
 def _json_bytes(data: object) -> bytes:
@@ -48,8 +51,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Request-ID", self._request_id)
         self.end_headers()
         self.wfile.write(body)
+
+    def _request_id_for_request(self) -> str:
+        request_id = getattr(self, "_request_id", None)
+        if not request_id:
+            request_id = uuid.uuid4().hex
+            self._request_id = request_id
+        return request_id
+
+    def _authorized(self) -> bool:
+        if SERVER_AUTH_TOKEN is None:
+            return True
+        supplied = self.headers.get("Authorization", "")
+        expected = f"Bearer {SERVER_AUTH_TOKEN}"
+        return hmac.compare_digest(supplied, expected)
+
+    def _guard(self, path: str) -> bool:
+        self._request_id_for_request()
+        if path == "" or path == "/":
+            return True
+        if not self._authorized():
+            self._send(HTTPStatus.UNAUTHORIZED, {"error": "authorization required"})
+            return False
+        if SERVER_RATE_LIMIT is not None and not RATE_LIMITER.allow(self.client_address[0], SERVER_RATE_LIMIT):
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "rate limit exceeded"})
+            return False
+        return True
 
     def _read(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
@@ -63,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/")
+        if not self._guard(path):
+            return
         if path == "":
             self._send(HTTPStatus.OK, {"service": "ohmystyle", "status": "ok"})
             return
@@ -77,6 +109,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path.rstrip("/")
+        if not self._guard(path):
+            return
         try:
             body = self._read()
             if path == "/sessions":
@@ -101,15 +135,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, session_view(STORE.put(session)))
             elif action == "compile":
                 job = compile_session(session, body.get("model", "provider-neutral"))
+                STORE.put(session)
                 self._send(HTTPStatus.OK, job)
             elif action == "generate":
                 requested = body.get("provider")
                 if requested:
                     raise ValueError("HTTP clients cannot submit providers; configure one when starting the server")
                 if SERVER_PROVIDER is None:
-                    self._send(HTTPStatus.OK, generate_session(session, None))
+                    result = generate_session(session, None)
                 else:
-                    self._send(HTTPStatus.OK, generate_session(session, SERVER_PROVIDER))
+                    result = generate_session(session, SERVER_PROVIDER)
+                STORE.put(session)
+                self._send(HTTPStatus.OK, result)
             else:
                 self._send(HTTPStatus.NOT_FOUND, {"error": "unknown session action"})
         except KeyError:
@@ -128,10 +165,19 @@ def serve(
     port: int = 8765,
     provider_config: dict | None = None,
     repository_config: dict | None = None,
+    session_db: str | Path | None = None,
+    auth_token: str | None = None,
+    rate_limit: int | None = None,
 ) -> None:
-    global SERVER_PROVIDER, SERVER_REPOSITORY
+    global STORE, SERVER_PROVIDER, SERVER_REPOSITORY, SERVER_AUTH_TOKEN, SERVER_RATE_LIMIT
+    if rate_limit is not None and rate_limit <= 0:
+        raise ValueError("rate_limit must be positive")
+    old_store = STORE
+    STORE = SQLiteSessionStore(session_db) if session_db else MemorySessionStore()
     SERVER_PROVIDER = provider_config
     SERVER_REPOSITORY = repository_config
+    SERVER_AUTH_TOKEN = auth_token or None
+    SERVER_RATE_LIMIT = rate_limit
     server = ThreadingHTTPServer((host, port), Handler)
     print(f"OhMyStyle HTTP listening on http://{host}:{port}", flush=True)
     try:
@@ -140,6 +186,10 @@ def serve(
         pass
     finally:
         server.server_close()
+        if isinstance(STORE, SQLiteSessionStore):
+            STORE.close()
+        if isinstance(old_store, SQLiteSessionStore):
+            old_store.close()
 
 
 def main() -> None:
@@ -148,10 +198,13 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--provider-config", type=Path, help="JSON provider config loaded by the server")
     parser.add_argument("--repository-config", type=Path, help="JSON remote repository config loaded by the server")
+    parser.add_argument("--session-db", type=Path, help="SQLite file for durable sessions")
+    parser.add_argument("--auth-token", help="Require Authorization: Bearer <token> on non-health routes")
+    parser.add_argument("--rate-limit", type=int, help="Maximum requests per client IP per minute")
     args = parser.parse_args()
     provider = json.loads(args.provider_config.read_text(encoding="utf-8")) if args.provider_config else None
     repository = json.loads(args.repository_config.read_text(encoding="utf-8")) if args.repository_config else None
-    serve(args.host, args.port, provider, repository)
+    serve(args.host, args.port, provider, repository, args.session_db, args.auth_token, args.rate_limit)
 
 
 if __name__ == "__main__":
