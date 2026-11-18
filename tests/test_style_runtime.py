@@ -30,7 +30,7 @@ _recolor_module = importlib.util.module_from_spec(_recolor_spec)
 _recolor_spec.loader.exec_module(_recolor_module)
 rgb_to_lab = _recolor_module.rgb_to_lab
 lab_to_rgb = _recolor_module.lab_to_rgb
-from style_runtime import compile_job, load_package, manifest_records, select_references  # noqa: E402
+from style_runtime import compile_job, manifest_records, select_references  # noqa: E402
 from safe_yaml import safe_load  # noqa: E402
 from image_limits import ensure_working_size  # noqa: E402
 
@@ -105,7 +105,6 @@ class StyleRuntimeTests(unittest.TestCase):
             self.assertNotIn("blue-orange", job["prompt"].lower())
 
     def test_weak_profile_preserves_package_base_prompt(self) -> None:
-        runtime = load_package(ROOT / "style-packages/artists/anna-ancher")
         job = compile_job(ROOT / "style-packages/artists/anna-ancher", "a quiet kitchen", profile="weak")
         self.assertIn("Create a quiet oil painting of a quiet kitchen", job["prompt"])
         self.assertIn("ordinary, unperformed body language", job["prompt"])

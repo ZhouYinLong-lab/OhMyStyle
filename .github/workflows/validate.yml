@@ -21,6 +21,11 @@ jobs:
       - name: Install validation dependencies
         run: python3 -m pip install -r requirements-dev.txt
 
+      - name: Run static checks
+        run: |
+          python3 -m ruff check tools tests scripts
+          python3 -m mypy tools/provider_runtime.py tools/session_store.py
+
       - name: Validate style.json files
         run: python3 scripts/validate-style-json.py
 
@@ -64,7 +69,9 @@ jobs:
         run: python3 tools/validate.py
 
       - name: Run unit tests
-        run: python3 -m unittest discover -s tests -v
+        run: |
+          python3 -m coverage run --branch -m unittest discover -s tests -v
+          python3 -m coverage report --omit='tests/*' --fail-under=70
 
       - name: Check generated site data is in sync
         run: |

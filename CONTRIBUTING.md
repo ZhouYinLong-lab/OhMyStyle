@@ -121,6 +121,10 @@ python tools/validate-subject-independence.py style-packages
 python -m unittest discover -s tests -v
 python tools/validate.py
 python scripts/validate-style-json.py
+python -m ruff check tools tests scripts
+python -m mypy tools/provider_runtime.py tools/session_store.py
+python -m coverage run --branch -m unittest discover -s tests -v
+python -m coverage report --omit='tests/*' --fail-under=70
 git diff --check
 ```
 

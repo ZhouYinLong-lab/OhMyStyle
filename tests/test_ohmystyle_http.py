@@ -12,7 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from ohmystyle_http import Handler, STORE  # noqa: E402
+import ohmystyle_http  # noqa: E402
+from ohmystyle_http import Handler  # noqa: E402
 from http.server import ThreadingHTTPServer
 
 
@@ -57,6 +58,32 @@ class OhMyStyleHTTPTests(unittest.TestCase):
         status, data = self.request("POST", f"/sessions/{session_id}/generate", {"provider": {"type": "command", "command": ["powershell", "-Command", "whoami"]}})
         self.assertEqual(status, 400)
         self.assertIn("cannot submit providers", data["error"])
+
+    def test_optional_auth_token_guards_non_health_routes(self) -> None:
+        ohmystyle_http.SERVER_AUTH_TOKEN = "test-token"
+        try:
+            status, data = self.request("GET", "/sessions/does-not-exist")
+            self.assertEqual(status, 401)
+            self.assertIn("authorization", data["error"])
+            connection = HTTPConnection("127.0.0.1", self.server.server_port)
+            connection.request("GET", "/sessions/does-not-exist", headers={"Authorization": "Bearer test-token"})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 404)
+            connection.close()
+        finally:
+            ohmystyle_http.SERVER_AUTH_TOKEN = None
+
+    def test_optional_rate_limit_returns_429(self) -> None:
+        ohmystyle_http.SERVER_RATE_LIMIT = 1
+        try:
+            first, _ = self.request("GET", "/sessions/does-not-exist")
+            second, data = self.request("GET", "/sessions/does-not-exist")
+            self.assertEqual(first, 404)
+            self.assertEqual(second, 429)
+            self.assertIn("rate limit", data["error"])
+        finally:
+            ohmystyle_http.SERVER_RATE_LIMIT = None
+            ohmystyle_http.RATE_LIMITER._windows.clear()
 
 
 if __name__ == "__main__":

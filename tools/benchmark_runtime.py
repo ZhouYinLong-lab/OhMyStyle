@@ -11,7 +11,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from safe_yaml import safe_load
-from style_runtime import compile_job, load_yaml, resolve_package
+from style_runtime import compile_job, load_yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]

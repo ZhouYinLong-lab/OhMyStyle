@@ -6,6 +6,9 @@ __pycache__/
 .venv/
 .pytest_cache/
 .mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
 .DS_Store
 
 # Generated candidates are local review artifacts until explicitly approved.
@@ -13,3 +16,4 @@ style-packages/**/examples/generated/*.png
 
 # Local generation jobs and evaluation output are never committed by default.
 runs/
+tmp/
