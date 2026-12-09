@@ -8,6 +8,26 @@ OhMyStyle 是一个面向生图用户的视觉风格预设库。你可以从艺�
 
 [架构](#架构) · [美术包](#美术包) · [使用方式](#使用方式)
 
+## 三分钟快速开始
+
+1. **克隆仓库并安装依赖。** 在装有 Git 和 Python 3.12 的终端中运行以下命令。
+
+   ```bash
+   git clone https://github.com/ZhouYinLong-lab/OhMyStyle.git
+   cd OhMyStyle
+   python -m pip install -r requirements-dev.txt
+   ```
+
+2. **选一个风格包。** 先试用华金·索罗亚风格包，给午后院子里的一把木椅编译提示词。[查看风格说明和代表图](style-packages/artists/joaquin-sorolla/README.md)
+
+3. **编译提示词。** 在仓库根目录运行以下命令。
+
+   ```bash
+   python -X utf8 tools/compile-style.py style-packages/artists/joaquin-sorolla --subject "午后的阳光照在院子里的一把木椅上"
+   ```
+
+   终端会输出 JSON。把 `prompt` 复制到你的生图工具，如果工具支持负面提示词，再填入 `negative_prompt`。把 `--subject` 后的文字改成自己的场景即可复用这个风格。
+
 ## 架构
 
 美术风格包按 **范围与意图 → 视觉规则 → 参考与反例 → 制作与执行 → 跨题材评审** 组织，让同一组视觉决定可以用于你自己的主体。
